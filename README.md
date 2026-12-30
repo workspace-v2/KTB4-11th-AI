@@ -148,6 +148,12 @@ flowchart LR
 - 실험 시에만 `true`로 설정하고, 일반 실행에서는 활성화하지 않음
 - 기존 가격 API는 `/prices`, `/prices/stream`임
 
+- 기존 `/health`는 호환성을 유지하며, `/livez`는 프로세스 응답만 확인함
+- `/readyz`는 현재 Pub/Sub listener와 종료 상태, Valkey ping 및 PostgreSQL/QuestDB SELECT1을 확인하고 미준비 시503을 반환함. 내부 probe용이며 OpenAPI에는 노출하지 않음
+- `MARKET_HTTP_READINESS_TIMEOUT_SECONDS`(기본2초)는 probe 응답 예산임. 느린 의존성 검사는 하나만 유지하고 추가 probe는503으로 응답하며 동기 드라이버 I/O 자체를 강제로 중단한다고 보장하지 않음
+- `MARKET_HTTP_GRACEFUL_SHUTDOWN_SECONDS`(기본20초)는 Uvicorn의 요청 종료 대기 상한임. 외부 라우팅 제외·Pod 종료 유예와 합쳐 검증해야 하며 timeout 후 장기 SSE 요청은 종료될 수 있음
+- probe 분리는 exactly-once 이벤트 전달이나 DB 전체 API의 정상 동작을 보장하지 않으므로 실제 API/SSE·장애/복구 검증과 구분함
+
 ### `competition-portfolio-builder`: 대결 설정 접수와 최초 생성
 
 `portfolio-builder/competition/`의 SQS 워커가 설정을 검증·정규화해 PostgreSQL에 저장하고 최초 포트폴리오를 생성합니다. 공통 제출 모델과 대결 전용 정책은 구분합니다. 이후 활성 참가자의 재생성은 기존 06:00 builder 경로에서 실행합니다. 백엔드의 명시적인 `participant_id` 계좌 매핑과 조회 인증을 배포한 뒤 정기 생성 옵션을 켭니다. 로컬 워커는 `docker compose -f compose.local.yaml --profile competition up competition-portfolio-builder`로 실행합니다.
