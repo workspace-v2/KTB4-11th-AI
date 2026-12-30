@@ -1,10 +1,10 @@
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from typing import Literal
 
 import sqlalchemy as sa
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict
 from redis.asyncio import Redis
@@ -40,6 +40,7 @@ def create_app(
     prometheus: MarketMetrics | None = None,
     task_id: str | None = None,
     memory_profile_settings: Settings | None = None,
+    readiness_check: Callable[[], Awaitable[bool]] | None = None,
 ) -> FastAPI:
     deliver_spans = DeliverSpans(trace_spans_per_second)
 
@@ -104,6 +105,21 @@ def create_app(
 
     @app.get("/health")
     def health() -> HealthResponse:
+        return HealthResponse(status="ok")
+
+    @app.get("/livez", include_in_schema=False)
+    def liveness() -> HealthResponse:
+        return HealthResponse(status="ok")
+
+    @app.get("/readyz", include_in_schema=False)
+    async def readiness() -> HealthResponse:
+        if (
+            (prometheus is not None and prometheus.shutting_down)
+            or not app.state.market_subscription.is_ready()
+            or readiness_check is None
+            or not await readiness_check()
+        ):
+            raise HTTPException(503, "service not ready")
         return HealthResponse(status="ok")
 
     return app
