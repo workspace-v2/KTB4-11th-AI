@@ -47,6 +47,16 @@ class MarketSubscription:
         self._rotate_after = rotate_after
         self._task: asyncio.Task[None] | None = None
         self._active: PubSub | None = None
+        self._listener_task: asyncio.Task[None] | None = None
+
+    def is_ready(self) -> bool:
+        return (
+            self._task is not None
+            and not self._task.done()
+            and self._active is not None
+            and self._listener_task is not None
+            and not self._listener_task.done()
+        )
 
     @asynccontextmanager
     async def run(self) -> AsyncGenerator[None]:
@@ -205,6 +215,7 @@ class MarketSubscription:
         self, pubsub: PubSub, fields: dict[str, object], observer: SubscriptionObserver
     ) -> asyncio.Task[None]:
         listener = asyncio.create_task(self._listen(pubsub, fields, observer))
+        self._listener_task = listener
         listener.add_done_callback(partial(self._listener_finished, fields=fields))
         return listener
 

@@ -1,0 +1,72 @@
+name: Market Probe Validation
+
+on:
+  pull_request:
+    paths:
+      - "services/market-http/**"
+      - "packages/core/**"
+      - "packages/aws/**"
+      - "packages/telemetry/**"
+      - "docker/market-http.Dockerfile"
+      - "docker/requirements/market-http.txt"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/market-probes.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: market-probes-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_SHARED_CREDENTIALS_FILE: /dev/null
+      AWS_CONFIG_FILE: /dev/null
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Install locked service and test dependencies
+        run: uv sync --locked --package market-http --group dev
+      - name: Check lint and formatting
+        run: |
+          uv run --no-sync ruff check services/market-http/src services/market-http/tests/test_readiness.py
+          uv run --no-sync ruff format --check services/market-http/src services/market-http/tests/test_readiness.py
+      - name: Run probe and related regressions without external services
+        run: |
+          uv run --no-sync pytest -p no:tach \
+            services/market-http/tests/test_readiness.py \
+            services/market-http/tests/test_app.py \
+            services/market-http/tests/test_market_subscription.py \
+            services/market-http/tests/test_settings.py \
+            services/market-http/tests/test_prometheus.py \
+            --junitxml=market-probes.xml
+      - name: Require all selected tests executed
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree as E
+          suites = list(E.parse('market-probes.xml').getroot().iter('testsuite'))
+          assert sum(int(x.get('tests', '0')) for x in suites) == 83
+          assert all(int(x.get(k, '0')) == 0 for x in suites for k in ('failures', 'errors', 'skipped'))
+          print('83 executed; no failures, errors or skips; in-process regressions only')
+          PY
+      - name: Build service image on native CI architecture without publishing
+        run: |
+          docker build --platform linux/amd64 -f docker/market-http.Dockerfile -t market-probes:ci .
+          docker image inspect market-probes:ci --format '{{.Architecture}} {{.Id}}' > market-image.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: market-probes-${{ github.sha }}
+          retention-days: 7
+          path: |
+            market-probes.xml
+            market-image.txt

@@ -8,6 +8,7 @@ from market_http.app import create_app
 from market_http.observability.metrics import SSEConnectionMetrics
 from market_http.observability.prometheus import MarketMetrics, MetricsServer
 from market_http.observability.tracing import LocalContextPropagator
+from market_http.readiness import DependencyReadiness
 from market_http.settings import Settings
 from market_http.valkey import connect_valkey
 
@@ -17,20 +18,22 @@ def main() -> None:
     settings = Settings()
     setup_logging(settings.log_level, service_name="market-http")
     metrics = MarketMetrics()
+    valkey = connect_valkey(settings, metrics)
+    postgres = sa.create_engine(
+        settings.postgres_dsn,
+        pool_size=settings.postgres_pool_size,
+        max_overflow=0,
+        pool_timeout=settings.postgres_timeout_seconds,
+        pool_pre_ping=True,
+        connect_args={
+            "connect_timeout": settings.postgres_timeout_seconds,
+            "options": f"-c statement_timeout={settings.postgres_timeout_seconds * 1000}",
+        },
+    )
     app = create_app(
-        connect_valkey(settings, metrics),
+        valkey,
         settings.questdb_conf,
-        postgres_engine=sa.create_engine(
-            settings.postgres_dsn,
-            pool_size=settings.postgres_pool_size,
-            max_overflow=0,
-            pool_timeout=settings.postgres_timeout_seconds,
-            pool_pre_ping=True,
-            connect_args={
-                "connect_timeout": settings.postgres_timeout_seconds,
-                "options": f"-c statement_timeout={settings.postgres_timeout_seconds * 1000}",
-            },
-        ),
+        postgres_engine=postgres,
         docs_enabled=settings.docs_enabled,
         docs_path_prefix=settings.docs_path_prefix,
         cors_origins=settings.cors_origins,
@@ -48,11 +51,21 @@ def main() -> None:
         prometheus=metrics,
         task_id=settings.task_id,
         memory_profile_settings=settings,
+        readiness_check=DependencyReadiness(
+            valkey, postgres, settings.questdb_conf, settings.readiness_timeout_seconds
+        ),
     )
     with (
         metrics.serve(settings.prometheus_bind_host, settings.prometheus_port),
         tracing("market-http"),
     ):
         MetricsServer(
-            uvicorn.Config(app, host=settings.host, port=settings.port, log_config=None), metrics
+            uvicorn.Config(
+                app,
+                host=settings.host,
+                port=settings.port,
+                log_config=None,
+                timeout_graceful_shutdown=settings.graceful_shutdown_seconds,
+            ),
+            metrics,
         ).run()
